@@ -94,7 +94,7 @@ disks:
 
 Container disk images are pulled automatically. Browse available images at [quay.io/containerdisks](https://quay.io/organization/containerdisks).
 
-When `size` is set, `podvirt create` makes a per-VM qcow2 copy in the cache, resizes that copy, and leaves the original source image untouched.
+Container disks always get a private per-VM qcow2 copy under `~/.local/share/podvirt/vms/<vm-name>/disks/`, so VMs never share a writable disk. Local `image` disks get the same treatment when `size` is set. The copy is resized and the original source image is left untouched. See [storage.md](storage.md) for details.
 
 ---
 
@@ -258,6 +258,8 @@ All `create` flags can be used standalone or combined with `--config` to overrid
 |-------------|---------|-------------|
 | `--force`   | `false` | Skip confirmation prompt |
 
+Deleting a VM also removes its private disks under `~/.local/share/podvirt/vms/<vm-name>/`. User-supplied `--disk` images that were used in place are not touched.
+
 ### `podvirt ssh` flags
 
 | Flag               | Default | Description |
@@ -268,7 +270,11 @@ All `create` flags can be used standalone or combined with `--config` to overrid
 
 ### `podvirt clean-cache` flags
 
-No flags. Removes all cached podvirt data (`~/.cache/podvirt/`).
+| Flag            | Default | Description |
+|-----------------|---------|-------------|
+| `--force`, `-f` | `false` | Skip confirmation prompt |
+
+Removes cached podvirt data under `~/.cache/podvirt/`. Per-VM disks under `~/.local/share/podvirt/vms/` are kept.
 
 ### `podvirt console` flags
 

@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"strings"
 
+	spec "github.com/opencontainers/runtime-spec/specs-go"
 	"go.podman.io/podman/v6/pkg/bindings/containers"
 	"go.podman.io/podman/v6/pkg/specgen"
-	spec "github.com/opencontainers/runtime-spec/specs-go"
 )
 
 func (c *Client) RunOneShotContainer(image string, mounts []spec.Mount, entrypoint []string, command []string) (string, string, error) {

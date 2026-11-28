@@ -127,4 +127,3 @@ func TestBuildMounts_ContainerDiskOnly(t *testing.T) {
 		t.Fatalf("expected tmpfs mount")
 	}
 }
-

@@ -70,6 +70,43 @@ func TestValidate_ValidNames(t *testing.T) {
 	}
 }
 
+func TestValidate_DiskNames(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "disk-*.qcow2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	cases := []struct {
+		names   []string
+		wantErr bool
+	}{
+		{[]string{"rootdisk"}, false},
+		{[]string{"root_disk.v2", "Data-1"}, false},
+		{[]string{"../escape"}, true},
+		{[]string{"a/b"}, true},
+		{[]string{".hidden"}, true},
+		{[]string{"root", "root"}, true},
+	}
+	for _, tc := range cases {
+		var ds []DiskSpec
+		for _, n := range tc.names {
+			ds = append(ds, DiskSpec{Name: n, Source: DiskSource{Image: f.Name()}})
+		}
+		vm := &VirtualMachine{
+			Metadata: Metadata{Name: "vm"},
+			Spec:     VMSpec{CPU: CPUSpec{Cores: 1}, Memory: "1Gi", Disks: ds},
+		}
+		err := Validate(vm)
+		if tc.wantErr && err == nil {
+			t.Errorf("names %v: expected error", tc.names)
+		}
+		if !tc.wantErr && err != nil {
+			t.Errorf("names %v: unexpected error: %v", tc.names, err)
+		}
+	}
+}
+
 func TestValidate_CPULimits(t *testing.T) {
 	cases := []struct {
 		cores   uint32

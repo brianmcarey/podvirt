@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/brianmcarey/podvirt/pkg/disks"
 	"github.com/brianmcarey/podvirt/pkg/libvirt"
 	"github.com/spf13/cobra"
 )
@@ -40,7 +41,7 @@ func runDelete(cmd *cobra.Command, args []string) error {
 
 	// Confirm unless --force.
 	if !force {
-		confirmed, err := confirmAction(os.Stdin, cmd.OutOrStdout(), fmt.Sprintf("Delete VM %q? This cannot be undone. [y/N] ", vmName))
+		confirmed, err := confirmAction(os.Stdin, cmd.OutOrStdout(), fmt.Sprintf("Delete VM %q and its disks? This cannot be undone. [y/N] ", vmName))
 		if err != nil {
 			return err
 		}
@@ -66,6 +67,9 @@ func runDelete(cmd *cobra.Command, args []string) error {
 	fmt.Printf("Removing VM %q...\n", vmName)
 	if err := client.RemoveVM(vmName, true); err != nil {
 		return err
+	}
+	if err := disks.RemoveVMData(vmName); err != nil {
+		return fmt.Errorf("VM container removed but its disks were not: %w", err)
 	}
 
 	fmt.Printf("VM %q deleted.\n", vmName)

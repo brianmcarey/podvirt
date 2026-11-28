@@ -4,13 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/brianmcarey/podvirt/pkg/config"
 	"github.com/brianmcarey/podvirt/pkg/converter"
+	"github.com/brianmcarey/podvirt/pkg/disks"
 	"github.com/brianmcarey/podvirt/pkg/podman"
 	"github.com/brianmcarey/podvirt/pkg/util"
 	spec "github.com/opencontainers/runtime-spec/specs-go"
@@ -87,10 +87,8 @@ func runCreate(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	if err := extractContainerDisks(vm); err != nil {
-		return err
-	}
-
+	// Validate before touching the filesystem: the VM and disk names are used
+	// to build per-VM paths.
 	if err := config.Validate(vm); err != nil {
 		return err
 	}
@@ -112,7 +110,19 @@ func runCreate(cmd *cobra.Command, args []string) error {
 	if err := client.EnsureImage(opts.launcherImage); err != nil {
 		return err
 	}
-	if err := prepareSizedDisks(client, vm, opts.launcherImage); err != nil {
+	prov := &diskProvisioner{client: client, launcherImage: opts.launcherImage, vmName: vm.Metadata.Name}
+	succeeded := false
+	defer func() {
+		if !succeeded {
+			prov.rollback()
+		}
+	}()
+
+	if err := prov.provision(vm); err != nil {
+		return err
+	}
+
+	if err := config.Validate(vm); err != nil {
 		return err
 	}
 
@@ -126,6 +136,7 @@ func runCreate(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	succeeded = true
 
 	printCreateSummary(vm, result, id)
 	return nil
@@ -296,62 +307,124 @@ type qemuImgInfo struct {
 	VirtualSize uint64 `json:"virtual-size"`
 }
 
-func prepareSizedDisks(client *podman.Client, vm *config.VirtualMachine, launcherImage string) error {
-	cacheDir, err := os.UserCacheDir()
-	if err != nil {
-		return fmt.Errorf("finding user cache dir: %w", err)
-	}
-	baseDir := filepath.Join(cacheDir, "podvirt", "resized-disks", vm.Metadata.Name)
-	if err := os.MkdirAll(baseDir, 0755); err != nil {
-		return fmt.Errorf("creating resized disk cache dir: %w", err)
-	}
+// diskProvisioner prepares per-VM disks and records everything it creates so
+// that a failed create can be rolled back.
+type diskProvisioner struct {
+	client        *podman.Client
+	launcherImage string
+	vmName        string
 
+	created      []string
+	createdVMDir string
+}
+
+// provision gives the VM a private writable copy of every containerdisk
+// (backed by the immutable base cache) and of every local disk that needs
+// resizing. Local disks without a size are used in place.
+func (p *diskProvisioner) provision(vm *config.VirtualMachine) error {
 	for i := range vm.Spec.Disks {
 		disk := &vm.Spec.Disks[i]
-		if disk.Size == "" {
-			continue
+		switch {
+		case disk.Source.ContainerImage != "":
+			base, err := disks.ResolveBaseImage(disk.Source.ContainerImage)
+			if err != nil {
+				return fmt.Errorf("disk %q: %w", disk.Name, err)
+			}
+			path, err := p.buildVMDisk(disk, base.DiskPath, true)
+			if err != nil {
+				return err
+			}
+			disk.Source.Image = path
+			disk.Source.ContainerImage = ""
+		case disk.Size != "":
+			path, err := p.buildVMDisk(disk, disk.Source.Image, false)
+			if err != nil {
+				return err
+			}
+			disk.Source.Image = path
 		}
-		if disk.Source.Image == "" {
-			return fmt.Errorf("disk %q: sizing requires a local image path after container disk extraction", disk.Name)
-		}
-		sizedPath, err := buildSizedDiskImage(client, launcherImage, baseDir, disk)
-		if err != nil {
-			return err
-		}
-		disk.Source.Image = sizedPath
 	}
 	return nil
 }
 
-func buildSizedDiskImage(client *podman.Client, launcherImage, cacheDir string, disk *config.DiskSpec) (string, error) {
-	sizeBytes, err := config.ParseQuantityBytes(disk.Size)
-	if err != nil {
-		return "", fmt.Errorf("disk %q: parsing size %q: %w", disk.Name, disk.Size, err)
+// buildVMDisk creates the VM's qcow2 copy of src and grows it to disk.Size if
+// set. A qcow2 base from the containerdisk cache is cloned (reflink where
+// supported); anything else is converted with qemu-img, which also flattens
+// any backing chain on user-supplied images.
+func (p *diskProvisioner) buildVMDisk(disk *config.DiskSpec, src string, cloneQcow2 bool) (string, error) {
+	var sizeBytes uint64
+	if disk.Size != "" {
+		var err error
+		sizeBytes, err = config.ParseQuantityBytes(disk.Size)
+		if err != nil {
+			return "", fmt.Errorf("disk %q: parsing size %q: %w", disk.Name, disk.Size, err)
+		}
 	}
 
-	info, err := inspectDiskImage(client, launcherImage, disk.Source.Image)
+	info, err := inspectDiskImage(p.client, p.launcherImage, src)
 	if err != nil {
 		return "", fmt.Errorf("disk %q: inspecting source image: %w", disk.Name, err)
 	}
-	if sizeBytes < info.VirtualSize {
+	if sizeBytes != 0 && sizeBytes < info.VirtualSize {
 		return "", fmt.Errorf("disk %q: requested size %s is smaller than source image virtual size", disk.Name, disk.Size)
 	}
 
-	destPath := filepath.Join(cacheDir, disk.Name+".qcow2")
-	if err := os.RemoveAll(destPath); err != nil {
-		return "", fmt.Errorf("disk %q: removing previous resized disk: %w", disk.Name, err)
+	destPath, err := disks.VMDiskPath(p.vmName, disk.Name)
+	if err != nil {
+		return "", err
 	}
+	if err := p.ensureDisksDir(filepath.Dir(destPath)); err != nil {
+		return "", err
+	}
+	if _, err := os.Lstat(destPath); err == nil {
+		return "", fmt.Errorf("disk %q: %s already exists (left over from an earlier VM named %q?); remove it and retry", disk.Name, destPath, p.vmName)
+	}
+	// Record before writing so partial output is also rolled back.
+	p.created = append(p.created, destPath)
 
-	fmt.Printf("Preparing resized disk %q (%s)...\n", disk.Name, disk.Size)
-	if err := runQemuImg(client, launcherImage, disk.Source.Image, destPath, "convert", "-U", "-f", info.Format, "-O", "qcow2", sourceMountPath(disk.Source.Image), destMountPath(destPath)); err != nil {
-		return "", fmt.Errorf("disk %q: copying source image for resize: %w", disk.Name, err)
+	fmt.Printf("Creating writable disk %q...\n", disk.Name)
+	if cloneQcow2 && info.Format == "qcow2" {
+		if err := disks.CloneFile(src, destPath); err != nil {
+			return "", fmt.Errorf("disk %q: %w", disk.Name, err)
+		}
+	} else {
+		if err := runQemuImg(p.client, p.launcherImage, src, destPath, "convert", "-U", "-f", info.Format, "-O", "qcow2", sourceMountPath(src), destMountPath(destPath)); err != nil {
+			return "", fmt.Errorf("disk %q: copying source image: %w", disk.Name, err)
+		}
 	}
 	if sizeBytes > info.VirtualSize {
-		if err := runQemuImg(client, launcherImage, disk.Source.Image, destPath, "resize", destMountPath(destPath), strconv.FormatUint(sizeBytes, 10)); err != nil {
+		fmt.Printf("Resizing disk %q to %s...\n", disk.Name, disk.Size)
+		if err := runQemuImg(p.client, p.launcherImage, src, destPath, "resize", destMountPath(destPath), strconv.FormatUint(sizeBytes, 10)); err != nil {
 			return "", fmt.Errorf("disk %q: resizing copied image: %w", disk.Name, err)
 		}
 	}
 	return destPath, nil
+}
+
+func (p *diskProvisioner) ensureDisksDir(disksDir string) error {
+	vmDir := filepath.Dir(disksDir)
+	if _, err := os.Stat(vmDir); os.IsNotExist(err) {
+		p.createdVMDir = vmDir
+	}
+	if err := os.MkdirAll(disksDir, 0700); err != nil {
+		return fmt.Errorf("creating VM disks dir %q: %w", disksDir, err)
+	}
+	return nil
+}
+
+// rollback removes the disks created by provision. If provision created the
+// VM's data directory, the whole directory is removed.
+func (p *diskProvisioner) rollback() {
+	for _, path := range p.created {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			fmt.Fprintf(os.Stderr, "Warning: failed to remove %s: %v\n", path, err)
+		}
+	}
+	if p.createdVMDir != "" {
+		if err := os.RemoveAll(p.createdVMDir); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: failed to remove %s: %v\n", p.createdVMDir, err)
+		}
+	}
 }
 
 func inspectDiskImage(client *podman.Client, launcherImage, sourcePath string) (*qemuImgInfo, error) {
@@ -488,102 +561,4 @@ func resolveSSHKeys(files []string, explicit bool) ([]string, error) {
 		keys = append(keys, strings.TrimSpace(string(data)))
 	}
 	return keys, nil
-}
-
-func extractContainerDisks(vm *config.VirtualMachine) error {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return fmt.Errorf("getting home dir: %w", err)
-	}
-	cacheBase := filepath.Join(home, ".cache", "podvirt", "containerdisks")
-
-	for i, disk := range vm.Spec.Disks {
-		if disk.Source.ContainerImage == "" {
-			continue
-		}
-		image := disk.Source.ContainerImage
-		sanitized := strings.NewReplacer("/", "_", ":", "_", "@", "_").Replace(image)
-		destDir := filepath.Join(cacheBase, sanitized)
-
-		diskFile, err := findExtractedDisk(destDir)
-		if err != nil {
-			return err
-		}
-		if diskFile != "" {
-			fmt.Printf("Using cached containerdisk: %s\n", diskFile)
-		} else {
-			diskFile, err = pullAndExtract(image, destDir)
-			if err != nil {
-				return err
-			}
-		}
-
-		vm.Spec.Disks[i].Source.Image = diskFile
-		vm.Spec.Disks[i].Source.ContainerImage = ""
-	}
-	return nil
-}
-
-func pullAndExtract(image, destDir string) (string, error) {
-	if err := os.MkdirAll(destDir, 0755); err != nil {
-		return "", fmt.Errorf("creating containerdisk cache dir: %w", err)
-	}
-
-	fmt.Printf("Pulling containerdisk image %s...\n", image)
-	pull := exec.Command("podman", "pull", image)
-	pull.Stdout = os.Stdout
-	pull.Stderr = os.Stderr
-	if err := pull.Run(); err != nil {
-		return "", fmt.Errorf("pulling containerdisk %q: %w", image, err)
-	}
-
-	fmt.Printf("Extracting disk from %s...\n", image)
-	create := exec.Command("podman", "create", image)
-	out, err := create.Output()
-	if err != nil {
-		return "", fmt.Errorf("creating temp container from %q: %w", image, err)
-	}
-	cid := strings.TrimSpace(string(out))
-
-	defer func() {
-		if err := exec.Command("podman", "rm", cid).Run(); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: cleaning up temporary container %q failed: %v\n", cid, err)
-		}
-	}()
-
-	cp := exec.Command("podman", "cp", cid+":/disk/.", destDir)
-	cp.Stdout = os.Stdout
-	cp.Stderr = os.Stderr
-	if err := cp.Run(); err != nil {
-		return "", fmt.Errorf("extracting disk from containerdisk %q: %w", image, err)
-	}
-
-	diskFile, err := findExtractedDisk(destDir)
-	if err != nil {
-		return "", err
-	}
-	if diskFile == "" {
-		return "", fmt.Errorf("no disk file found after extracting containerdisk %q (expected disk.img or disk.qcow2 in %s)", image, destDir)
-	}
-	fmt.Printf("Containerdisk extracted to: %s\n", diskFile)
-	return diskFile, nil
-}
-
-func findExtractedDisk(dir string) (string, error) {
-	imgPath := filepath.Join(dir, "disk.img")
-	qcow2Path := filepath.Join(dir, "disk.qcow2")
-
-	if _, err := os.Stat(qcow2Path); err == nil {
-		return qcow2Path, nil
-	}
-	if _, err := os.Stat(imgPath); err == nil {
-		if util.IsQcow2Image(imgPath) {
-			if err := os.Rename(imgPath, qcow2Path); err != nil {
-				return "", fmt.Errorf("renaming extracted qcow2 image %q to %q: %w", imgPath, qcow2Path, err)
-			}
-			return qcow2Path, nil
-		}
-		return imgPath, nil
-	}
-	return "", nil
 }
