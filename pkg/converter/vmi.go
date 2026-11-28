@@ -150,6 +150,7 @@ type vmiNetwork struct {
 }
 
 type vmiFirmware struct {
+	UUID       string         `json:"uuid,omitempty"`
 	Bootloader *vmiBootloader `json:"bootloader,omitempty"`
 }
 
@@ -253,10 +254,8 @@ func buildVMI(vm *config.VirtualMachine) (*vmiObject, map[string]string, []confi
 			Namespace: "default",
 			UID:       vmUID(vm.Metadata.Name),
 			// placePCIDevicesOnRootComplex=true causes virt-launcher's
-			// calculateHotplugPortCount to return 0, which skips the
-			// two-call virDomainDefineXML path in WithNetworkIfacesResources.
-			// Without this, the second call gets a new random UUID from libvirt
-			// (the XML has no <uuid> element) and fails with "domain already exists".
+			// calculateHotplugPortCount to return 0, avoiding extra
+			// placeholder ports in standalone mode.
 			Annotations: map[string]string{
 				"kubevirt.io/placePCIDevicesOnRootComplex": "true",
 			},
@@ -272,7 +271,7 @@ func buildVMI(vm *config.VirtualMachine) (*vmiObject, map[string]string, []confi
 					Interfaces:               interfaces,
 					AutoattachGraphicsDevice: boolPtr(false),
 				},
-				Firmware: bootFirmware(vm.Spec.Boot),
+				Firmware: buildFirmware(vm),
 			},
 			Volumes:  volumes,
 			Networks: networks,
@@ -295,17 +294,21 @@ func containerDiskFilename(hostPath string) string {
 	return strings.TrimSuffix(base, ext) + ".qcow2"
 }
 
-func bootFirmware(boot *config.BootSpec) *vmiFirmware {
-	if boot == nil || (boot.Kernel == "" && boot.Initrd == "" && boot.Cmdline == "") {
-		return nil
-	}
-	return &vmiFirmware{
-		Bootloader: &vmiBootloader{
+// buildFirmware always sets a stable domain UUID. In KubeVirt virt-controller
+// fills firmware.uuid; standalone virt-launcher leaves it empty, so libvirt
+// picks a random UUID on every virDomainDefineXML. virt-launcher v1.9.1+
+// always defines the domain twice (allocateHotplugPorts), and the second
+// define then fails with "domain already exists with uuid ...".
+func buildFirmware(vm *config.VirtualMachine) *vmiFirmware {
+	fw := &vmiFirmware{UUID: vmUID(vm.Metadata.Name)}
+	if boot := vm.Spec.Boot; boot != nil && (boot.Kernel != "" || boot.Initrd != "" || boot.Cmdline != "") {
+		fw.Bootloader = &vmiBootloader{
 			Kernel:  boot.Kernel,
 			Initrd:  boot.Initrd,
 			Cmdline: boot.Cmdline,
-		},
+		}
 	}
+	return fw
 }
 
 type cloudConfig struct {

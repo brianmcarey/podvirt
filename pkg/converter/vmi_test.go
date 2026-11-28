@@ -256,8 +256,44 @@ func TestToVMI_NoBootSpec(t *testing.T) {
 	json.Unmarshal([]byte(result.VMIJSON), &obj)
 	spec := obj["spec"].(map[string]interface{})
 	domain := spec["domain"].(map[string]interface{})
-	if _, ok := domain["firmware"]; ok {
-		t.Error("firmware field should not be present when no BootSpec")
+	firmware, ok := domain["firmware"].(map[string]interface{})
+	if !ok {
+		t.Fatal("expected firmware field with uuid in domain")
+	}
+	if _, ok := firmware["bootloader"]; ok {
+		t.Error("bootloader should not be present when no BootSpec")
+	}
+}
+
+func TestToVMI_FirmwareUUIDStable(t *testing.T) {
+	vm := baseVM()
+	vm.Spec.Disks = []config.DiskSpec{{
+		Name:   "d0",
+		Source: config.DiskSource{Image: "/fake/disk.img"},
+	}}
+
+	uuidOf := func() string {
+		t.Helper()
+		result, err := ToVMI(vm)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		var obj map[string]interface{}
+		json.Unmarshal([]byte(result.VMIJSON), &obj)
+		fw := obj["spec"].(map[string]interface{})["domain"].(map[string]interface{})["firmware"].(map[string]interface{})
+		uuid, _ := fw["uuid"].(string)
+		return uuid
+	}
+
+	first := uuidOf()
+	if first == "" {
+		t.Fatal("expected firmware.uuid to be set")
+	}
+	if first != vmUID(vm.Metadata.Name) {
+		t.Errorf("firmware.uuid %q should match VMI UID %q", first, vmUID(vm.Metadata.Name))
+	}
+	if second := uuidOf(); second != first {
+		t.Errorf("firmware.uuid not stable: %q then %q", first, second)
 	}
 }
 
