@@ -22,6 +22,12 @@ func (c *Client) RunOneShotContainer(image string, mounts []spec.Mount, entrypoi
 			Image:  image,
 			Mounts: mounts,
 		},
+		// virt-launcher defaults to uid 107 (qemu), which can't write to
+		// bind mounts owned by the invoking user. Under rootless Podman,
+		// container root maps to that user.
+		ContainerSecurityConfig: specgen.ContainerSecurityConfig{
+			User: "0",
+		},
 		ContainerHealthCheckConfig: specgen.ContainerHealthCheckConfig{
 			HealthLogDestination: "local",
 		},

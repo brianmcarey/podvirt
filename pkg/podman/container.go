@@ -230,6 +230,10 @@ func (c *Client) CreateVM(vmName, launcherImage string, result *converter.VMIRes
 		},
 		ContainerSecurityConfig: specgen.ContainerSecurityConfig{
 			Privileged: &privileged,
+			// virt-launcher images from v1.9.0 default to uid 107 and expect
+			// the pod to provide writable runtime dirs. podvirt runs the
+			// launcher as root (see qemuConf), as images up to v1.8 did.
+			User: "0",
 			CapAdd: []string{
 				"NET_ADMIN",
 				"SYS_ADMIN",

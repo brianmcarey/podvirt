@@ -5,6 +5,10 @@ on:
   push:
     branches:
       - main
+  schedule:
+    # Weekly, ahead of the Monday virt-launcher bump, to catch drift in
+    # external images (containerdisks, latest KubeVirt release).
+    - cron: '0 6 * * 1'
   workflow_dispatch:
 
 # Allow one integration-test job per PR/branch to avoid queue contention.
@@ -14,9 +18,17 @@ concurrency:
 
 jobs:
   e2e-smoke:
-    name: e2e smoke test
-    # /dev/kVM is available on AMD64 Ubuntu GitHub-hosted runners.
+    name: e2e smoke test (${{ matrix.launcher }} launcher)
+    # /dev/kvm is available on AMD64 Ubuntu GitHub-hosted runners.
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # "latest" tests the newest KubeVirt release so upstream changes
+        # surface before the bump PR. Only on scheduled/manual runs so PRs
+        # are not failed by unrelated upstream breakage.
+        launcher: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["default", "latest"]' || '["default"]') }}
     steps:
       - uses: actions/checkout@v4
 
@@ -47,6 +59,15 @@ jobs:
         run: |
           systemctl --user enable --now podman.socket
           systemctl --user status podman.socket
+
+      - name: Resolve latest virt-launcher image
+        if: matrix.launcher == 'latest'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(gh release view --repo kubevirt/kubevirt --json tagName -q .tagName)"
+          echo "LAUNCHER_IMAGE=quay.io/kubevirt/virt-launcher:${tag}" >> "$GITHUB_ENV"
+          echo "Testing against virt-launcher ${tag}"
 
       - name: Run e2e smoke test
         run: bash test/e2e-smoke.sh
