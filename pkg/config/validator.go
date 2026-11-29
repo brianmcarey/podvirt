@@ -10,6 +10,9 @@ import (
 // validNameRe enforces DNS label-style VM names.
 var validNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9\-]{0,61}[a-z0-9]$|^[a-z0-9]$`)
 
+// validDiskNameRe keeps disk names safe to use as a file name.
+var validDiskNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._\-]{0,62}$`)
+
 func Validate(vm *VirtualMachine) error {
 	var errs []string
 
@@ -31,11 +34,17 @@ func Validate(vm *VirtualMachine) error {
 		errs = append(errs, fmt.Sprintf("spec.memory: %v", err))
 	}
 
+	seenDisks := map[string]bool{}
 	for i, disk := range vm.Spec.Disks {
 		prefix := fmt.Sprintf("spec.disks[%d] (%s)", i, disk.Name)
 		if disk.Name == "" {
 			errs = append(errs, fmt.Sprintf("spec.disks[%d].name is required", i))
+		} else if !validDiskNameRe.MatchString(disk.Name) {
+			errs = append(errs, fmt.Sprintf("%s: name must start with a letter or digit and contain only letters, digits, '.', '_' or '-' (max 63 chars)", prefix))
+		} else if seenDisks[disk.Name] {
+			errs = append(errs, fmt.Sprintf("%s: duplicate disk name", prefix))
 		}
+		seenDisks[disk.Name] = true
 		if disk.Source.Image == "" && disk.Source.ContainerImage == "" {
 			errs = append(errs, fmt.Sprintf("%s: source.image or source.containerImage is required", prefix))
 		}

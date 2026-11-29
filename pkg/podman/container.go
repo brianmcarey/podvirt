@@ -11,11 +11,12 @@ import (
 	"strings"
 
 	"github.com/brianmcarey/podvirt/pkg/converter"
+	"github.com/brianmcarey/podvirt/pkg/disks"
 	"github.com/brianmcarey/podvirt/pkg/util"
-	"go.podman.io/podman/v6/pkg/bindings/containers"
-	"go.podman.io/podman/v6/pkg/specgen"
 	spec "github.com/opencontainers/runtime-spec/specs-go"
 	nettypes "go.podman.io/common/libnetwork/types"
+	"go.podman.io/podman/v6/pkg/bindings/containers"
+	"go.podman.io/podman/v6/pkg/specgen"
 )
 
 //go:embed scripts/qemu-wrapper.sh
@@ -47,15 +48,17 @@ remember_owner = 0
 // which is bind-mounted at /var/cache/libvirt/qemu/capabilities/ to skip QEMU
 // capability probes on repeat runs (each probe takes ~40s in D-state).
 func writeQemuSupport() (string, string, error) {
-	cacheDir, err := os.UserCacheDir()
+	supportDir, err := disks.QemuSupportDir()
 	if err != nil {
-		return "", "", fmt.Errorf("finding user cache dir: %w", err)
+		return "", "", fmt.Errorf("finding QEMU support dir: %w", err)
 	}
-	supportDir := filepath.Join(cacheDir, "podvirt", "qemu-support")
 	if err := os.MkdirAll(supportDir, 0755); err != nil {
 		return "", "", fmt.Errorf("creating QEMU support dir: %w", err)
 	}
-	capsDir := filepath.Join(cacheDir, "podvirt", "qemu-caps")
+	capsDir, err := disks.QemuCapsDir()
+	if err != nil {
+		return "", "", fmt.Errorf("finding QEMU caps dir: %w", err)
+	}
 	if err := os.MkdirAll(capsDir, 0755); err != nil {
 		return "", "", fmt.Errorf("creating QEMU capabilities cache dir: %w", err)
 	}
@@ -75,11 +78,10 @@ func writeQemuSupport() (string, string, error) {
 
 // Only used when PODVIRT_DEBUG=1.
 func libvirtLogsDir() (string, error) {
-	cacheDir, err := os.UserCacheDir()
+	dir, err := disks.LibvirtLogsDir()
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("finding libvirt logs dir: %w", err)
 	}
-	dir := filepath.Join(cacheDir, "podvirt", "libvirt-logs")
 	return dir, os.MkdirAll(dir, 0755)
 }
 
@@ -111,13 +113,14 @@ func (c *Client) ensureQemuBinary(launcherImage, supportDir string) error {
 		}
 	}
 	os.Remove(realBinaryPath)
-	if capsDir, err := os.UserCacheDir(); err == nil {
-		capsCacheDir := filepath.Join(capsDir, "podvirt", "qemu-caps")
-		if entries, err := os.ReadDir(capsCacheDir); err == nil {
-			for _, e := range entries {
-				if filepath.Ext(e.Name()) == ".xml" {
-					os.Remove(filepath.Join(capsCacheDir, e.Name()))
-				}
+	capsCacheDir, err := disks.QemuCapsDir()
+	if err != nil {
+		return fmt.Errorf("finding QEMU caps dir: %w", err)
+	}
+	if entries, err := os.ReadDir(capsCacheDir); err == nil {
+		for _, e := range entries {
+			if filepath.Ext(e.Name()) == ".xml" {
+				os.Remove(filepath.Join(capsCacheDir, e.Name()))
 			}
 		}
 	}

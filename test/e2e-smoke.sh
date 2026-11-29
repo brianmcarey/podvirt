@@ -21,6 +21,7 @@ BOOT_TIMEOUT="${BOOT_TIMEOUT:-300}"
 SSH_TIMEOUT="${SSH_TIMEOUT:-300}"
 VM_NAME="e2e-smoke-$$"
 CONTAINER="podvirt-${VM_NAME}"
+VM_DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/podvirt/vms/${VM_NAME}"
 IMAGE="quay.io/containerdisks/fedora:43"
 GUEST_USER="fedora"
 DISK_SIZE_GIB=12
@@ -131,6 +132,12 @@ if [[ $FAIL -gt 0 ]]; then
     echo ""
     echo "create failed; aborting"
     exit 1
+fi
+
+if [[ -f "${VM_DATA_DIR}/disks/containerdisk.qcow2" ]]; then
+    pass "create: per-VM writable disk created"
+else
+    fail "create: per-VM writable disk missing at ${VM_DATA_DIR}/disks/containerdisk.qcow2"
 fi
 
 # ── 2. Duplicate create should fail ───────────────────────────────────────────
@@ -272,6 +279,11 @@ echo "--- Delete ---"
 out=$("$BINARY" delete "$VM_NAME" --force 2>&1) || true
 echo "$out"
 assert_contains "delete: succeeds" "$VM_NAME" "$out"
+if [[ ! -e "$VM_DATA_DIR" ]]; then
+    pass "delete: per-VM data removed"
+else
+    fail "delete: per-VM data still present at $VM_DATA_DIR"
+fi
 
 # ── 11. List after delete ─────────────────────────────────────────────────────
 echo ""

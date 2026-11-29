@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/brianmcarey/podvirt/pkg/config"
+	"github.com/brianmcarey/podvirt/pkg/disks"
 	"gopkg.in/yaml.v3"
 )
 
@@ -307,7 +308,7 @@ func TestParsePortForwards_Empty(t *testing.T) {
 }
 
 func TestFindExtractedDisk_Missing(t *testing.T) {
-	got, err := findExtractedDisk(t.TempDir())
+	got, err := disks.FindExtractedDisk(t.TempDir())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -323,7 +324,7 @@ func TestFindExtractedDisk_Qcow2Rename(t *testing.T) {
 		t.Fatalf("writing disk.img: %v", err)
 	}
 
-	got, err := findExtractedDisk(dir)
+	got, err := disks.FindExtractedDisk(dir)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -348,7 +349,7 @@ func TestFindExtractedDisk_Qcow2RenameFailure(t *testing.T) {
 	}
 	defer os.Chmod(dir, 0755)
 
-	_, err := findExtractedDisk(dir)
+	_, err := disks.FindExtractedDisk(dir)
 	if err == nil {
 		t.Fatal("expected rename error, got nil")
 	}
@@ -419,10 +420,23 @@ func TestApplyPortForwards_NoOp(t *testing.T) {
 	}
 }
 
+// isolateUserDirs points the XDG cache and data dirs at temp dirs so tests
+// never touch the real ~/.cache/podvirt or ~/.local/share/podvirt.
+func isolateUserDirs(t *testing.T) (cacheDir string) {
+	t.Helper()
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	cacheDir, err := disks.BaseCacheDir()
+	if err != nil {
+		t.Fatalf("finding cache dir: %v", err)
+	}
+	return cacheDir
+}
+
 func TestCleanCache_NothingToClean(t *testing.T) {
-	dir := t.TempDir()
+	isolateUserDirs(t)
 	var buf bytes.Buffer
-	if err := doCleanCache(dir, true, strings.NewReader(""), &buf); err != nil {
+	if err := doCleanCache(true, strings.NewReader(""), &buf); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if !strings.Contains(buf.String(), "Nothing to clean") {
@@ -431,15 +445,15 @@ func TestCleanCache_NothingToClean(t *testing.T) {
 }
 
 func TestCleanCache_RemovesPresentDirs(t *testing.T) {
-	dir := t.TempDir()
+	cacheDir := isolateUserDirs(t)
 	for _, sub := range []string{"qemu-caps", "containerdisks", "resized-disks"} {
-		if err := os.MkdirAll(filepath.Join(dir, sub), 0755); err != nil {
+		if err := os.MkdirAll(filepath.Join(cacheDir, sub), 0755); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	var buf bytes.Buffer
-	if err := doCleanCache(dir, true, strings.NewReader(""), &buf); err != nil {
+	if err := doCleanCache(true, strings.NewReader(""), &buf); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
@@ -448,26 +462,109 @@ func TestCleanCache_RemovesPresentDirs(t *testing.T) {
 		t.Errorf("expected 'Cache cleaned', got %q", out)
 	}
 	for _, sub := range []string{"qemu-caps", "containerdisks", "resized-disks"} {
-		if _, err := os.Stat(filepath.Join(dir, sub)); !os.IsNotExist(err) {
+		if _, err := os.Stat(filepath.Join(cacheDir, sub)); !os.IsNotExist(err) {
 			t.Errorf("expected %s to be removed", sub)
 		}
 	}
 }
 
-func TestCleanCache_ListsDirsBeforeRemoving(t *testing.T) {
-	dir := t.TempDir()
-	for _, sub := range []string{"qemu-caps", "qemu-support", "libvirt-logs", "containerdisks", "resized-disks"} {
-		os.MkdirAll(filepath.Join(dir, sub), 0755)
+func TestCleanCache_KeepsVMData(t *testing.T) {
+	cacheDir := isolateUserDirs(t)
+	if err := os.MkdirAll(filepath.Join(cacheDir, "containerdisks"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	diskPath, err := disks.VMDiskPath("myvm", "rootdisk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(diskPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(diskPath, []byte("data"), 0644); err != nil {
+		t.Fatal(err)
 	}
 
 	var buf bytes.Buffer
-	doCleanCache(dir, true, strings.NewReader(""), &buf)
+	if err := doCleanCache(true, strings.NewReader(""), &buf); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, err := os.Stat(diskPath); err != nil {
+		t.Errorf("expected VM disk to survive clean-cache: %v", err)
+	}
+}
+
+func TestCleanCache_ListsDirsBeforeRemoving(t *testing.T) {
+	cacheDir := isolateUserDirs(t)
+	subs := []string{"qemu-caps", "qemu-support", "libvirt-logs", "containerdisks", "resized-disks"}
+	for _, sub := range subs {
+		os.MkdirAll(filepath.Join(cacheDir, sub), 0755)
+	}
+
+	var buf bytes.Buffer
+	doCleanCache(true, strings.NewReader(""), &buf)
 	out := buf.String()
 
-	for _, sub := range []string{"qemu-caps", "qemu-support", "libvirt-logs", "containerdisks", "resized-disks"} {
+	for _, sub := range subs {
 		if !strings.Contains(out, sub) {
 			t.Errorf("expected %q listed in output, got:\n%s", sub, out)
 		}
+	}
+}
+
+func TestDiskProvisionerRollback_RemovesCreatedVMDir(t *testing.T) {
+	isolateUserDirs(t)
+	diskPath, err := disks.VMDiskPath("myvm", "rootdisk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &diskProvisioner{vmName: "myvm"}
+	if err := p.ensureDisksDir(filepath.Dir(diskPath)); err != nil {
+		t.Fatal(err)
+	}
+	p.created = append(p.created, diskPath)
+	if err := os.WriteFile(diskPath, []byte("partial"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	p.rollback()
+
+	vmDir, _ := disks.VMDataDir("myvm")
+	if _, err := os.Stat(vmDir); !os.IsNotExist(err) {
+		t.Errorf("expected %s to be removed, stat err = %v", vmDir, err)
+	}
+}
+
+func TestDiskProvisionerRollback_KeepsPreexistingFiles(t *testing.T) {
+	isolateUserDirs(t)
+	disksDir, err := disks.VMDisksDir("myvm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(disksDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(disksDir, "other.qcow2")
+	if err := os.WriteFile(other, []byte("keep"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	ours := filepath.Join(disksDir, "rootdisk.qcow2")
+
+	p := &diskProvisioner{vmName: "myvm"}
+	if err := p.ensureDisksDir(disksDir); err != nil {
+		t.Fatal(err)
+	}
+	p.created = append(p.created, ours)
+	if err := os.WriteFile(ours, []byte("partial"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	p.rollback()
+
+	if _, err := os.Stat(ours); !os.IsNotExist(err) {
+		t.Errorf("expected %s to be removed", ours)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Errorf("expected pre-existing %s to be kept: %v", other, err)
 	}
 }
 

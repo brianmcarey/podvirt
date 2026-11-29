@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 
+	"github.com/brianmcarey/podvirt/pkg/disks"
 	"github.com/spf13/cobra"
 )
 
@@ -18,10 +18,11 @@ Cleans:
   qemu-caps/       QEMU capability cache (rebuilt automatically on next start)
   qemu-support/    QEMU wrapper staging dir (rebuilt automatically on next start)
   libvirt-logs/    libvirt/QEMU logs (only present when PODVIRT_DEBUG=1)
-  containerdisks/  Extracted containerdisk images
-  resized-disks/   Per-VM resized disk copies created by --disk-size / disk.size
+  containerdisks/  Extracted containerdisk base images
+  resized-disks/   Legacy per-VM disk copies from older podvirt versions
 
-Disk images supplied via --disk are not touched.`,
+Per-VM disks under ~/.local/share/podvirt/vms/ and disk images supplied via
+--disk are not touched. Use 'podvirt delete' to remove a VM and its disks.`,
 	RunE: runCleanCache,
 }
 
@@ -32,21 +33,13 @@ func init() {
 
 func runCleanCache(cmd *cobra.Command, _ []string) error {
 	force, _ := cmd.Flags().GetBool("force")
-
-	cacheDir, err := os.UserCacheDir()
-	if err != nil {
-		return fmt.Errorf("locating cache dir: %w", err)
-	}
-	return doCleanCache(filepath.Join(cacheDir, "podvirt"), force, os.Stdin, os.Stdout)
+	return doCleanCache(force, os.Stdin, os.Stdout)
 }
 
-func doCleanCache(podvirtCache string, force bool, in io.Reader, out io.Writer) error {
-	targets := []string{
-		filepath.Join(podvirtCache, "qemu-caps"),
-		filepath.Join(podvirtCache, "qemu-support"),
-		filepath.Join(podvirtCache, "libvirt-logs"),
-		filepath.Join(podvirtCache, "containerdisks"),
-		filepath.Join(podvirtCache, "resized-disks"),
+func doCleanCache(force bool, in io.Reader, out io.Writer) error {
+	targets, err := disks.CleanTargets()
+	if err != nil {
+		return fmt.Errorf("listing cache targets: %w", err)
 	}
 
 	var present []string

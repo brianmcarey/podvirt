@@ -1,6 +1,6 @@
 # Storage and Cache Behavior
 
-This document explains how `podvirt` handles local disk images, container disks, and the cache directories under `~/.cache/podvirt/`.
+This document explains how `podvirt` handles local disk images, container disks, the shared cache under `~/.cache/podvirt/`, and per-VM disks under `~/.local/share/podvirt/vms/`.
 
 ## Local disk images
 
@@ -17,7 +17,9 @@ At `podvirt create` time, the path must already exist on the host.
 
 `podvirt` mounts the disk into the `virt-launcher` container at the path expected by KubeVirt's standalone disk layout.
 
-If `disk.size` / `--disk-size` is set, `podvirt` first creates a self-contained qcow2 copy under the cache, resizes that copy, and then mounts the resized copy instead of the original file. The source image is never modified in place.
+Without a size, the disk is used in place, so the VM writes directly to that file.
+
+If `disk.size` / `--disk-size` is set, `podvirt` first creates a self-contained qcow2 copy in the VM's data directory (`~/.local/share/podvirt/vms/<vm-name>/disks/`), resizes that copy, and then mounts the copy instead of the original file. The source image is never modified in place.
 
 ## Container disks
 
@@ -32,30 +34,32 @@ disks:
 
 During `podvirt create`:
 
-1. the OCI image is pulled with Podman
-2. a temporary container is created
-3. `/disk/` is copied out into the local cache
-4. the config is rewritten internally to use the extracted host-side image path
+1. the OCI image is pulled with Podman, unless it is already in Podman's local storage
+2. if no base disk exists in the cache for that image ID, `/disk/` is copied out of a temporary container into `~/.cache/podvirt/containerdisks/<image-id>/` and marked read-only
+3. the VM gets its own writable qcow2 copy at `~/.local/share/podvirt/vms/<vm-name>/disks/<disk-name>.qcow2` (a reflink clone on filesystems that support it, such as btrfs and XFS)
+4. if `size` is set, that private copy is grown
 
-After extraction, the rest of the VM flow treats the disk like a normal local image.
+The base image is shared and never written to, so VMs created from the same container image do not affect each other.
 
 ## Cache layout
 
-The project uses `~/.cache/podvirt/` for several runtime artifacts:
+`~/.cache/podvirt/` (or `$XDG_CACHE_HOME/podvirt/`) holds data that can be recreated:
 
-- `containerdisks/` — extracted container disk images
-- `resized-disks/` — per-VM resized qcow2 copies created from source images
+- `containerdisks/` — immutable base disks extracted from container images, keyed by image ID
 - `qemu-caps/` — cached QEMU capability probes
 - `qemu-support/` — generated helper/wrapper assets
 - `libvirt-logs/` — extra logs preserved when `PODVIRT_DEBUG=1`
+- `resized-disks/` — legacy per-VM copies from older podvirt versions; no longer created
 
 These paths are safe to delete; they will be recreated as needed.
 
+`~/.local/share/podvirt/vms/<vm-name>/` (or `$XDG_DATA_HOME/podvirt/vms/<vm-name>/`) holds each VM's private writable disks. This is VM state, not cache: it is only removed by `podvirt delete <vm-name>`.
+
 ## Cache reuse
 
-Container disk extraction is cached by image reference. Re-running `podvirt create` with the same container image will normally reuse the extracted disk instead of pulling and copying it again.
+Base disks are cached by local image ID. Re-running `podvirt create` with the same container image reuses the extracted base disk instead of pulling and extracting it again; only the per-VM copy is made.
 
-This speeds up repeated VM creation substantially.
+`podvirt` does not re-pull an image that is already present locally, so a moving tag such as `fedora:43` stays at the version you first pulled. To pick up a newer image, run `podman pull <image>`; the next `podvirt create` sees the new image ID and extracts a fresh base disk.
 
 ## Cleaning cache
 
@@ -74,10 +78,13 @@ podvirt clean-cache --force
 This only removes cached `podvirt` artifacts. It does **not** remove:
 
 - user-supplied local disk files
+- per-VM disks under `~/.local/share/podvirt/vms/`
 - existing VM containers
 - images in Podman's own storage
 
-It does remove extracted container disks and resized disk copies, so the next `podvirt create` may need to recreate them.
+It removes extracted base disks, so the next `podvirt create` from a container image has to extract it again. Existing VMs keep working because they use their own copies.
+
+> VMs created by podvirt versions before per-VM disks still reference `containerdisks/` or `resized-disks/` directly. Recreate those VMs before running `clean-cache`.
 
 ## Format handling
 
@@ -89,4 +96,5 @@ If extracted-disk format handling fails, `podvirt create` now returns an explici
 
 - Use qcow2 cloud images for convenience and smaller download size.
 - Keep large custom VM images outside the cache tree and reference them with `source.image`.
-- Use `clean-cache` if you want to reclaim extracted container disk space, resized disk copies, or refresh cached helper state.
+- Use `clean-cache` to reclaim space used by extracted base disks or to refresh cached helper state.
+- Use `podvirt delete` to reclaim a VM's private disk space.
