@@ -1,6 +1,6 @@
 module github.com/brianmcarey/podvirt
 
-go 1.27.3
+go 1.27.4
 
 require (
 	github.com/olekukonko/tablewriter v1.1.5
