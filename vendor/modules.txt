@@ -283,7 +283,7 @@ github.com/json-iterator/go
 # github.com/kevinburke/ssh_config v1.6.0
 ## explicit; go 1.18
 github.com/kevinburke/ssh_config
-# github.com/klauspost/compress v1.20.5
+# github.com/klauspost/compress v1.21.0
 ## explicit; go 1.25
 github.com/klauspost/compress
 github.com/klauspost/compress/flate
@@ -291,11 +291,12 @@ github.com/klauspost/compress/fse
 github.com/klauspost/compress/huff0
 github.com/klauspost/compress/internal/cpuinfo
 github.com/klauspost/compress/internal/le
+github.com/klauspost/compress/internal/pool
 github.com/klauspost/compress/internal/regmask
 github.com/klauspost/compress/internal/snapref
 github.com/klauspost/compress/zstd
 github.com/klauspost/compress/zstd/internal/xxhash
-# github.com/klauspost/pgzip v1.3.0
+# github.com/klauspost/pgzip v1.3.1
 ## explicit; go 1.25
 github.com/klauspost/pgzip
 # github.com/kr/fs v0.1.0
@@ -312,10 +313,10 @@ github.com/mattn/go-colorable
 # github.com/mattn/go-isatty v0.0.24
 ## explicit; go 1.20
 github.com/mattn/go-isatty
-# github.com/mattn/go-runewidth v0.0.32
+# github.com/mattn/go-runewidth v0.0.33
 ## explicit; go 1.23
 github.com/mattn/go-runewidth
-# github.com/mattn/go-sqlite3 v1.14.53
+# github.com/mattn/go-sqlite3 v1.14.55
 ## explicit; go 1.21
 github.com/mattn/go-sqlite3
 # github.com/miekg/pkcs11 v1.1.2
@@ -324,7 +325,7 @@ github.com/miekg/pkcs11
 # github.com/mistifyio/go-zfs/v4 v4.0.0
 ## explicit; go 1.14
 github.com/mistifyio/go-zfs/v4
-# github.com/moby/buildkit v0.35.1
+# github.com/moby/buildkit v0.35.2
 ## explicit; go 1.26.8
 github.com/moby/buildkit/frontend/dockerfile/command
 github.com/moby/buildkit/frontend/dockerfile/parser
@@ -359,8 +360,8 @@ github.com/moby/moby/api/types/storage
 github.com/moby/moby/api/types/swarm
 github.com/moby/moby/api/types/system
 github.com/moby/moby/api/types/volume
-# github.com/moby/moby/client v0.6.3
-## explicit; go 1.24
+# github.com/moby/moby/client v0.6.4
+## explicit; go 1.25
 github.com/moby/moby/client
 github.com/moby/moby/client/internal
 github.com/moby/moby/client/internal/httperror
@@ -377,10 +378,11 @@ github.com/moby/sys/capability
 # github.com/moby/sys/devices v0.1.1
 ## explicit; go 1.24
 github.com/moby/sys/devices
-# github.com/moby/sys/mountinfo v0.7.4
-## explicit; go 1.18
+# github.com/moby/sys/mountinfo v0.8.0
+## explicit; go 1.24
 github.com/moby/sys/mountinfo
-# github.com/moby/sys/sequential v0.7.0
+github.com/moby/sys/mountinfo/internal/sys
+# github.com/moby/sys/sequential v0.8.0
 ## explicit; go 1.24.0
 github.com/moby/sys/sequential
 # github.com/moby/sys/user v0.5.1
@@ -412,7 +414,7 @@ github.com/olekukonko/cat
 # github.com/olekukonko/errors v1.3.0
 ## explicit; go 1.21
 github.com/olekukonko/errors
-# github.com/olekukonko/ll v0.1.9
+# github.com/olekukonko/ll v0.1.10
 ## explicit; go 1.21
 github.com/olekukonko/ll
 github.com/olekukonko/ll/lh
@@ -497,7 +499,7 @@ github.com/sirupsen/logrus/hooks/slog
 # github.com/skeema/knownhosts v1.3.3
 ## explicit; go 1.25.0
 github.com/skeema/knownhosts
-# github.com/smallstep/pkcs7 v0.2.3
+# github.com/smallstep/pkcs7 v0.3.0
 ## explicit; go 1.14
 github.com/smallstep/pkcs7
 github.com/smallstep/pkcs7/internal/cryptobyte
@@ -805,7 +807,7 @@ go.yaml.in/yaml/v2
 # go.yaml.in/yaml/v3 v3.0.6
 ## explicit; go 1.16
 go.yaml.in/yaml/v3
-# golang.org/x/crypto v0.61.0
+# golang.org/x/crypto v0.62.0
 ## explicit; go 1.26.0
 golang.org/x/crypto/argon2
 golang.org/x/crypto/blake2b
@@ -828,7 +830,7 @@ golang.org/x/crypto/ssh
 golang.org/x/crypto/ssh/agent
 golang.org/x/crypto/ssh/internal/bcrypt_pbkdf
 golang.org/x/crypto/ssh/knownhosts
-# golang.org/x/net v0.64.0
+# golang.org/x/net v0.65.0
 ## explicit; go 1.26.0
 golang.org/x/net/http/httpguts
 golang.org/x/net/http2
@@ -866,7 +868,7 @@ google.golang.org/genproto/googleapis/api/annotations
 # google.golang.org/genproto/googleapis/rpc v0.0.0-20261026165753-2ffab32bce7e
 ## explicit; go 1.26.0
 google.golang.org/genproto/googleapis/rpc/status
-# google.golang.org/grpc v1.85.1
+# google.golang.org/grpc v1.86.0
 ## explicit; go 1.26.0
 google.golang.org/grpc
 google.golang.org/grpc/attributes
